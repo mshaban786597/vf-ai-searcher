@@ -1,0 +1,416 @@
+// Valiant AI Search Optimizer · Postgres / Supabase
+// Run against Supabase or local Postgres (see docker-compose.yml).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// -----------------------------------------------------------------
+// Identity
+// -----------------------------------------------------------------
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  fullName     String?  @map("full_name")
+  avatarUrl    String?  @map("avatar_url")
+  role         String   @default("member") // owner, admin, member, viewer
+  passwordHash String?  @map("password_hash")
+  agencyId     String?  @map("agency_id") @db.Uuid
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  agency        Agency?       @relation("AgencyMembers", fields: [agencyId], references: [id], onDelete: SetNull)
+  ownedAgencies Agency[]      @relation("AgencyOwner")
+  ownedProjects Project[]     @relation("ProjectOwner")
+  tasks         Task[]        @relation("TaskAssignee")
+  activityLogs  ActivityLog[]
+  sessions      Session[]
+
+  @@index([agencyId])
+  @@map("users")
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Uuid
+  tokenHash String   @unique @map("token_hash")
+  userId    String   @map("user_id") @db.Uuid
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastUsedAt DateTime? @map("last_used_at") @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model Agency {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String
+  slug         String?  @unique
+  contactEmail String?  @map("contact_email")
+  website      String?
+  logoUrl      String?  @map("logo_url")
+  brandPrimary String   @default("#6366f1") @map("brand_primary")
+  brandAccent  String   @default("#22d3ee") @map("brand_accent")
+  ownerId      String?  @map("owner_id") @db.Uuid
+  settings     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt    DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  owner        User?         @relation("AgencyOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  members      User[]        @relation("AgencyMembers")
+  projects     Project[]
+  tasks        Task[]
+  reports      Report[]
+  integrations Integration[]
+  activityLogs ActivityLog[]
+
+  @@index([ownerId])
+  @@map("agencies")
+}
+
+// -----------------------------------------------------------------
+// Project + competitors + keywords
+// -----------------------------------------------------------------
+model Project {
+  id            String   @id @default(uuid()) @db.Uuid
+  agencyId      String   @map("agency_id") @db.Uuid
+  ownerId       String   @map("owner_id") @db.Uuid
+  businessName  String   @map("business_name")
+  domain        String
+  country       String   @default("US")
+  state         String?
+  city          String?
+  serviceArea   String?  @map("service_area")
+  industry      String?
+  mainServices  Json     @default("[]") @map("main_services")
+  competitors   Json     @default("[]")
+  gbpUrl        String?  @map("gbp_url")
+  notes         String?
+  brandColor    String   @default("#6366f1") @map("brand_color")
+  status        String   @default("active") // active, paused, archived
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  agency        Agency               @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  owner         User                 @relation("ProjectOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  competitorRows Competitor[]
+  keywords      Keyword[]
+  aiTests       AIVisibilityTest[]
+  aiResults     AIVisibilityResult[]
+  contentItems  ContentItem[]
+  contentBriefs ContentBrief[]
+  tasks         Task[]
+  reports       Report[]
+  integrations  Integration[]
+  activityLogs  ActivityLog[]
+
+  @@index([agencyId])
+  @@index([ownerId])
+  @@index([domain])
+  @@index([status])
+  @@map("projects")
+}
+
+model Competitor {
+  id                  String   @id @default(uuid()) @db.Uuid
+  projectId           String   @map("project_id") @db.Uuid
+  domain              String
+  name                String?
+  location            String?
+  mainServices        Json     @default("[]") @map("main_services")
+  estimatedAuthority  Int      @default(0) @map("estimated_authority")
+  estimatedTraffic    Int      @default(0) @map("estimated_traffic")
+  topPages            Json     @default("[]") @map("top_pages")
+  keywordGaps         Json     @default("[]") @map("keyword_gaps")
+  contentGaps         Json     @default("[]") @map("content_gaps")
+  localGaps           Json     @default("[]") @map("local_gaps")
+  aiVisibilityGaps    Json     @default("[]") @map("ai_visibility_gaps")
+  weaknesses          Json     @default("[]")
+  opportunities       Json     @default("[]")
+  comparisonMetrics   Json     @default("{}") @map("comparison_metrics")
+  backlinkNotes       String?  @map("backlink_notes")
+  metadata            Json     @default("{}")
+  createdAt           DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt           DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project             Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([domain])
+  @@map("competitors")
+}
+
+model Keyword {
+  id            String   @id @default(uuid()) @db.Uuid
+  projectId     String   @map("project_id") @db.Uuid
+  keyword       String
+  intent        String   @default("informational") // informational, commercial, transactional, navigational, local
+  location      String?
+  searchVolume  Int      @default(0) @map("search_volume")
+  difficulty    Int      @default(0)
+  cpc           Decimal  @default(0) @db.Decimal(10, 2)
+  priority      String   @default("medium") // low, medium, high, critical
+  currentRank   Int?     @map("current_rank")
+  previousRank  Int?     @map("previous_rank")
+  targetUrl     String?  @map("target_url")
+  aiPotential   Int      @default(50) @map("ai_potential")
+  contentStatus String   @default("none") @map("content_status")
+  notes           String?
+  serpNotes       String?  @map("serp_notes")
+  competitorRanks Json     @default("{}") @map("competitor_ranks")
+  metadata      Json     @default("{}")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project       Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@index([priority])
+  @@index([intent])
+  @@index([currentRank])
+  @@map("keywords")
+}
+
+// -----------------------------------------------------------------
+// AI visibility: tests (definitions) + results (runs)
+// -----------------------------------------------------------------
+model AIVisibilityTest {
+  id          String   @id @default(uuid()) @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  prompt         String
+  platforms      Json     @default("[\"chatgpt\",\"perplexity\",\"gemini\",\"claude\",\"ai_overview\"]")
+  cadence        String   @default("manual") // manual, daily, weekly, monthly
+  enabled        Boolean  @default(true)
+  tags           Json     @default("[]")
+  targetLocation String?  @map("target_location")
+  intent         String   @default("commercial") // informational, commercial, transactional, navigational, local
+  priority       String   @default("medium")     // low, medium, high, critical
+  notes          String?
+  lastRunAt      DateTime? @map("last_run_at") @db.Timestamptz(6)
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project     Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  results     AIVisibilityResult[]
+
+  @@index([projectId])
+  @@index([enabled])
+  @@map("ai_visibility_tests")
+}
+
+model AIVisibilityResult {
+  id                   String   @id @default(uuid()) @db.Uuid
+  testId               String   @map("test_id") @db.Uuid
+  projectId            String   @map("project_id") @db.Uuid
+  platform             String   // chatgpt, perplexity, gemini, claude, ai_overview
+  brandMentioned       Boolean  @default(false) @map("brand_mentioned")
+  position             Int?
+  citedUrls            Json     @default("[]") @map("cited_urls")
+  competitorsMentioned Json     @default("[]") @map("competitors_mentioned")
+  sentiment            String   @default("neutral") // positive, neutral, negative, none
+  missingEntities      Json     @default("[]") @map("missing_entities")
+  actions              Json     @default("[]")
+  rawAnswer            String?  @map("raw_answer")
+  checkedAt            DateTime @default(now()) @map("checked_at") @db.Timestamptz(6)
+  createdAt            DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  test                 AIVisibilityTest @relation(fields: [testId], references: [id], onDelete: Cascade)
+  project              Project          @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([testId])
+  @@index([projectId])
+  @@index([platform])
+  @@index([checkedAt(sort: Desc)])
+  @@map("ai_visibility_results")
+}
+
+// -----------------------------------------------------------------
+// Content: items + briefs (briefs versioned per item)
+// -----------------------------------------------------------------
+model ContentItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  title          String
+  pageType       String   @default("blog") @map("page_type") // homepage, service, city, county, blog, faq, comparison
+  status         String   @default("idea") // idea, brief, writing, editing, published, refresh
+  primaryKeyword String?  @map("primary_keyword")
+  url            String?
+  publishedAt    DateTime? @map("published_at") @db.Timestamptz(6)
+  priority       String   @default("medium") // low, medium, high, critical
+  assignedTo     String?  @map("assigned_to")
+  dueDate        DateTime? @map("due_date") @db.Date
+  targetLocation String?  @map("target_location")
+  notes          String?
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  briefs         ContentBrief[]
+
+  @@index([projectId])
+  @@index([status])
+  @@index([pageType])
+  @@map("content_items")
+}
+
+model ContentBrief {
+  id                String   @id @default(uuid()) @db.Uuid
+  contentItemId     String   @map("content_item_id") @db.Uuid
+  projectId         String   @map("project_id") @db.Uuid
+  version           Int      @default(1)
+  secondaryKeywords Json     @default("[]") @map("secondary_keywords")
+  entities          Json     @default("[]")
+  faqs              Json     @default("[]")
+  internalLinks     Json     @default("[]") @map("internal_links")
+  outline           Json     @default("[]")
+  schemaType        String?  @map("schema_type")
+  targetWords       Int      @default(1200) @map("target_words")
+  eeatNotes         String?  @map("eeat_notes")
+  aiAngle           String?  @map("ai_angle")
+  serpIntent        String?  @map("serp_intent")
+  seoTitle              String?  @map("seo_title")
+  metaDescription       String?  @map("meta_description")
+  h1                    String?
+  localTrustSignals     Json     @default("[]") @map("local_trust_signals")
+  aiVisibilityQuestions Json     @default("[]") @map("ai_visibility_questions")
+  topicalCluster        String?  @map("topical_cluster")
+  conversionCta         String?  @map("conversion_cta")
+  metadata          Json     @default("{}")
+  createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  contentItem       ContentItem @relation(fields: [contentItemId], references: [id], onDelete: Cascade)
+  project           Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([contentItemId, version])
+  @@index([projectId])
+  @@map("content_briefs")
+}
+
+// -----------------------------------------------------------------
+// Tasks · Reports · Integrations · Activity Log
+// -----------------------------------------------------------------
+model Task {
+  id          String   @id @default(uuid()) @db.Uuid
+  projectId   String?  @map("project_id") @db.Uuid
+  agencyId    String   @map("agency_id") @db.Uuid
+  title       String
+  description String?
+  priority    String   @default("medium")
+  dueDate     DateTime? @map("due_date") @db.Date
+  category    String   @default("Technical SEO")
+  assignedTo  String?  @map("assigned_to") @db.Uuid
+  status      String   @default("backlog")
+  position    Int      @default(0)
+  impactScore Int      @default(5) @map("impact_score")
+  effortScore Int      @default(5) @map("effort_score")
+  notes       String?
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  agency      Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  assignee    User?    @relation("TaskAssignee", fields: [assignedTo], references: [id], onDelete: SetNull)
+
+  @@index([projectId])
+  @@index([agencyId])
+  @@index([status])
+  @@index([assignedTo])
+  @@index([dueDate])
+  @@map("tasks")
+}
+
+model Report {
+  id             String   @id @default(uuid()) @db.Uuid
+  projectId      String   @map("project_id") @db.Uuid
+  agencyId       String   @map("agency_id") @db.Uuid
+  month          String
+  title          String
+  status         String   @default("draft") // draft, ready, exported
+  scoreSnapshot  Json     @default("{}") @map("score_snapshot")
+  exportedAt     DateTime? @map("exported_at") @db.Timestamptz(6)
+  exportedUrl    String?  @map("exported_url")
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  project        Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  agency         Agency         @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  sections       ReportSection[]
+
+  @@unique([projectId, month])
+  @@index([status])
+  @@map("reports")
+}
+
+model ReportSection {
+  id          String   @id @default(uuid()) @db.Uuid
+  reportId    String   @map("report_id") @db.Uuid
+  sectionType String   @map("section_type") // score_overview, keyword_wins, completed_tasks, traffic_notes, ai_progress, local_progress, next_month, custom
+  title       String?
+  body        String?
+  data        Json     @default("{}")
+  position    Int      @default(0)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt   DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  report      Report   @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId, position])
+  @@map("report_sections")
+}
+
+model Integration {
+  id             String   @id @default(uuid()) @db.Uuid
+  agencyId       String   @map("agency_id") @db.Uuid
+  projectId      String?  @map("project_id") @db.Uuid
+  provider       String   // gsc, ga4, gbp, psi, dataforseo, moz, openai, anthropic, perplexity, gemini, supabase
+  status         String   @default("disconnected") // connected, disconnected, error, pending
+  credentials    Json     @default("{}")
+  config         Json     @default("{}")
+  lastSyncedAt   DateTime? @map("last_synced_at") @db.Timestamptz(6)
+  error          String?
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt       @map("updated_at") @db.Timestamptz(6)
+
+  agency         Agency   @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  project        Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@index([projectId])
+  @@map("integrations")
+}
+
+model ActivityLog {
+  id          String   @id @default(uuid()) @db.Uuid
+  agencyId    String?  @map("agency_id") @db.Uuid
+  projectId   String?  @map("project_id") @db.Uuid
+  userId      String?  @map("user_id") @db.Uuid
+  entityType  String   @map("entity_type")
+  entityId    String?  @map("entity_id") @db.Uuid
+  action      String   // created, updated, deleted, status_changed, moved, exported, synced
+  changes     Json     @default("{}")
+  metadata    Json     @default("{}")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  agency      Agency?  @relation(fields: [agencyId], references: [id], onDelete: Cascade)
+  project     Project? @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([agencyId, createdAt(sort: Desc)])
+  @@index([projectId, createdAt(sort: Desc)])
+  @@index([entityType, entityId])
+  @@map("activity_logs")
+}
